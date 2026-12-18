@@ -129,8 +129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         setupSignalHandlers()
         refreshMenu()
         apply(false)
-        if !UserDefaults.standard.bool(forKey: "configured") && !cliArgs.contains("--quiet") && ids.isEmpty {
-            showSettings()
+        // 手动打开时始终显示设置，包括已经保存过配置的冷启动。
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let loginItem = event?.paramDescriptor(forKeyword: keyAEPropData)?.typeCodeValue == keyAELaunchedAsLogInItem
+            || event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
+        if !loginItem && !cliArgs.contains("--quiet") && ids.isEmpty {
+            DispatchQueue.main.async { self.showSettings() }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.syncWithFrontmost() }
     }
@@ -205,6 +209,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.title = "PageKey 设置"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.collectionBehavior = .moveToActiveSpace
         window.center()
         settingsWindow = window
         refreshMenu()
@@ -311,7 +318,7 @@ PageKey \(PageKeyVersion) — 只在指定 App 前台时启用按键绑定
   PageKey [bundle-id ...] [选项]
 
 选项:
-  --quiet     跳过首次设置窗口
+  --quiet     启动时不显示设置窗口
   --no-hud    不显示切换提示条（等价于菜单里关掉「显示切换提示条」）
   --reset     清除全局键位映射，恢复正常
   --list      打印当前前台 App 的 bundle id（用来查目标 id）

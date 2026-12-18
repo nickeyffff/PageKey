@@ -111,7 +111,7 @@ make install
 
 ### 界面
 
-- **首次启动**会打开设置。点击 **OK** 保存并在后台运行，后续启动自动使用上次配置。取消或关闭窗口会放弃本次修改。
+- **每次手动打开 PageKey** 都会显示设置窗口，并载入上次保存的配置。点击 **OK** 保存并收起窗口，PageKey 继续在后台运行。取消或关闭窗口会放弃本次修改。
 - **菜单栏图标**默认隐藏。PageKey 运行时，再次双击 PageKey.app 就能修改设置或退出。开启图标后也可以从菜单栏选择「设置…」。
 - **目标程序**支持一次选取多个 .app，默认是 Windows App。只有列表中的程序位于前台时才启用绑定。
 - **按键绑定**由所有目标程序共用。每行从左到右选择一个原按键和一个目标键，支持修饰键、方向键、翻页键和 F1–F12 等单键。清空任一列表可暂停改键。
@@ -122,7 +122,7 @@ make install
 ```bash
 .build/pagekey com.microsoft.rdc.macos        # 指定目标 App
 .build/pagekey com.apple.Terminal com.foo.bar  # 多个 App 共用同一套映射
-.build/pagekey com.microsoft.rdc.macos --quiet # 跳过首次设置
+.build/pagekey --quiet                        # 使用保存的配置，静默启动
 .build/pagekey com.microsoft.rdc.macos --no-hud # 不弹切换提示条
 .build/pagekey --list                          # 查当前前台 App 的 bundle id
 .build/pagekey --reset                         # 清空全局映射，恢复正常
@@ -132,7 +132,7 @@ make install
 | 参数 | 说明 |
 | --- | --- |
 | `bundle-id ...` | 目标 App，可多个；省略时使用保存的列表，初始值为 `com.microsoft.rdc.macos`（Windows App） |
-| `--quiet` | 跳过首次设置窗口 |
+| `--quiet` | 启动时不显示设置窗口。命令行指定目标程序时也会静默启动 |
 | `--no-hud` | 不显示切换提示条（等价于关掉菜单里的「显示切换提示条」） |
 | `--reset` | 清除全局键位映射 |
 | `--list` | 打印当前前台 App 及其 bundle id |
@@ -156,7 +156,7 @@ cd /Applications   # 或切到你想要的 App
 
 系统设置 → 通用 → 登录项与扩展 → 添加 `PageKey.app`。
 
-首次保存设置后，登录时自动在后台运行。
+作为登录项自动启动时，PageKey 在后台运行。需要修改设置时，双击 PageKey.app。
 
 ## 已知局限
 

@@ -7,18 +7,22 @@ struct KeyBinding: Codable, Identifiable {
     var source: Int
     var destination: Int
 
-    static let keys: [(Int, String)] = [
-        (0xe7,"右 ⌘ Command"), (0xe6,"右 ⌥ Option"), (0xe5,"右 Shift"), (0xe4,"右 Control"),
-        (0xe3,"左 ⌘ Command"), (0xe2,"左 ⌥ Option"), (0xe1,"左 Shift"), (0xe0,"左 Control"),
-        (0x4b,"Page Up"), (0x4e,"Page Down"), (0x4a,"Home"), (0x4d,"End"),
-        (0x50,"←"), (0x4f,"→"), (0x52,"↑"), (0x51,"↓"), (0x39,"Caps Lock"),
-        (0x28,"Return"), (0x29,"Escape"), (0x2a,"Delete"), (0x2b,"Tab"),
-        (0x2c,"Space"), (0x4c,"Forward Delete")
-    ] + (1...12).map { (0x39 + $0, "F\($0)") }
+    static let keys: [(code: Int, name: String, symbol: String)] = [
+        (0xe7, "右 ⌘ Command", "⌘"), (0xe6, "右 ⌥ Option", "⌥"),
+        (0xe5, "右 Shift", "⇧"), (0xe4, "右 Control", "⌃"),
+        (0xe3, "左 ⌘ Command", "⌘"), (0xe2, "左 ⌥ Option", "⌥"),
+        (0xe1, "左 Shift", "⇧"), (0xe0, "左 Control", "⌃"),
+        (0x4b, "Page Up", "⇞"), (0x4e, "Page Down", "⇟"),
+        (0x4a, "Home", "↖"), (0x4d, "End", "↘"),
+        (0x50, "←", "←"), (0x4f, "→", "→"), (0x52, "↑", "↑"), (0x51, "↓", "↓"),
+        (0x39, "Caps Lock", "⇪"), (0x28, "Return", "↩"), (0x29, "Escape", "⎋"),
+        (0x2a, "Delete", "⌫"), (0x2b, "Tab", "⇥"), (0x2c, "Space", "␣"),
+        (0x4c, "Forward Delete", "⌦")
+    ] + (1...12).map { (0x39 + $0, "F\($0)", "F\($0)") }
 
     var description: String {
         func name(_ code: Int) -> String {
-            Self.keys.first { $0.0 == code }?.1 ?? "?"
+            Self.keys.first { $0.code == code }?.name ?? "?"
         }
         return "\(name(source)) → \(name(destination))"
     }
@@ -33,7 +37,7 @@ struct Settings {
                     KeyBinding(source: 0xe6, destination: 0x4e)]
 
     var valid: Bool {
-        let keys = Set(KeyBinding.keys.map { $0.0 })
+        let keys = Set(KeyBinding.keys.map { $0.code })
         return Set(bindings.map(\.source)).count == bindings.count &&
             bindings.allSatisfy { keys.contains($0.source) && keys.contains($0.destination) && $0.source != $0.destination }
     }
@@ -58,7 +62,6 @@ struct Settings {
         defaults.set(notifyOnLeave, forKey: "notifyOnLeave")
         defaults.set(targets, forKey: "targets")
         defaults.set(try? JSONEncoder().encode(bindings), forKey: "bindings")
-        defaults.set(true, forKey: "configured")
     }
 
     var mapping: String {
@@ -77,13 +80,14 @@ struct Settings {
 }
 
 struct SettingsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @State var draft: Settings
     var preview: (Settings) -> Void
     var save: (Settings) -> Void
     var cancel: () -> Void
 
     private var unusedKey: Int? {
-        KeyBinding.keys.first { key in !draft.bindings.contains { $0.source == key.0 } }?.0
+        KeyBinding.keys.first { key in !draft.bindings.contains { $0.source == key.code } }?.code
     }
 
     private func addApplications() {
@@ -100,75 +104,232 @@ struct SettingsView: View {
         }
     }
 
-    private func picker(_ title: String, _ code: Binding<Int>) -> some View {
-        Picker(title, selection: code) {
-            ForEach(KeyBinding.keys, id: \.0) { key in Text(key.1).tag(key.0) }
-        }.labelsHidden()
+    var body: some View {
+        VStack(spacing: 14) {
+            header
+            options
+            applications
+            keyBindings
+            footer
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 4)
+        .padding(.bottom, 18)
+        .frame(width: 544)
+        .background(
+            Color(nsColor: .windowBackgroundColor)
+                .overlay(LinearGradient(colors: [.clear, .indigo.opacity(0.055)], startPoint: .top, endPoint: .center))
+        )
+        .tint(colorScheme == .dark ? Color(red: 0.65, green: 0.67, blue: 1) : .indigo)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle("在菜单栏显示 PageKey 图标", isOn: $draft.showIcon)
-            Text("隐藏图标后，再次打开 PageKey 即可修改设置或退出。")
-                .font(.callout).foregroundColor(.secondary)
-            HStack {
-                Toggle("显示切换提示条", isOn: $draft.hudEnabled)
-                Toggle("切走时也提示", isOn: $draft.notifyOnLeave).disabled(!draft.hudEnabled)
-                Spacer()
-                Button("预览提示条") { preview(draft) }
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().frame(width: 52, height: 52)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("PageKey").font(.system(size: 22, weight: .bold, design: .rounded))
+                Text("切到目标程序时启用按键绑定，切走后自动恢复。")
+                    .foregroundColor(.secondary).font(.callout)
             }
-            Divider()
-            HStack {
+            Spacer()
+        }
+    }
+
+    private var options: some View {
+        group {
+            HStack(spacing: 10) {
+                badge("menubar.rectangle", .indigo)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("显示菜单栏图标").fontWeight(.medium)
+                    Text("隐藏后，再次打开 PageKey 即可修改设置或退出。")
+                        .font(.callout).foregroundColor(.secondary)
+                }
+                Spacer()
+                Toggle("显示菜单栏图标", isOn: $draft.showIcon).labelsHidden().toggleStyle(.switch)
+            }.frame(height: 59)
+            Divider().padding(.leading, 34)
+            HStack(spacing: 10) {
+                badge("bell.fill", .orange)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("显示切换提示条").fontWeight(.medium)
+                    Toggle("切走时也提示", isOn: $draft.notifyOnLeave)
+                        .controlSize(.small).disabled(!draft.hudEnabled)
+                }
+                Spacer()
+                Button { preview(draft) } label: {
+                    Label("预览", systemImage: "eye")
+                }.buttonStyle(.borderless).padding(.trailing, 5)
+                Toggle("显示切换提示条", isOn: $draft.hudEnabled).labelsHidden().toggleStyle(.switch)
+            }.frame(height: 60)
+        }
+    }
+
+    private var applications: some View {
+        group {
+            HStack(spacing: 10) {
+                badge("square.grid.2x2.fill", .blue)
                 Text("目标程序").font(.headline)
+                if draft.targets.count > 2 {
+                    Text("共 \(draft.targets.count) 个").font(.callout).foregroundColor(.secondary)
+                }
                 Spacer()
-                Button("＋ 添加程序…", action: addApplications)
-            }
-            List {
-                if draft.targets.isEmpty { Text("添加程序后，切到该程序时自动启用绑定。").foregroundColor(.secondary) }
-                ForEach(draft.targets, id: \.self) { id in
-                    HStack {
-                        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 24, height: 24)
-                            Text(url.deletingPathExtension().lastPathComponent).lineLimit(1)
+                Button(action: addApplications) { Label("添加程序", systemImage: "plus") }
+                    .buttonStyle(.borderless)
+            }.frame(height: 44)
+            Divider()
+            if draft.targets.isEmpty {
+                Text("添加程序后，切到该程序时自动启用绑定。")
+                    .font(.callout).foregroundColor(.secondary).frame(height: 54)
+            } else {
+                rows(count: draft.targets.count, height: 54, limit: 2) {
+                    ForEach(draft.targets, id: \.self) { id in
+                        HStack(spacing: 10) {
+                            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                    .resizable().frame(width: 34, height: 34)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(url.deletingPathExtension().lastPathComponent).fontWeight(.medium)
+                                    Text(id).font(.caption).foregroundColor(.secondary)
+                                }.lineLimit(1).truncationMode(.middle)
+                            } else {
+                                Image(systemName: "app.dashed").font(.title2).frame(width: 34)
+                                Text(id).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            removeButton("移除 \(id)") { draft.targets.removeAll { $0 == id } }
                         }
-                        Text(id).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle).help(id)
-                        Spacer()
-                        Button("移除") { draft.targets.removeAll { $0 == id } }.buttonStyle(.borderless)
+                        .frame(height: 54).help(id)
                     }
                 }
-            }.frame(height: 96).listStyle(.bordered)
-            HStack {
+            }
+        }
+    }
+
+    private var keyBindings: some View {
+        group {
+            HStack(spacing: 10) {
+                badge("keyboard", .purple)
                 Text("按键绑定").font(.headline)
-                Text("所有目标程序共用").foregroundColor(.secondary)
+                if draft.valid {
+                    Text(draft.bindings.count > 3 ? "共 \(draft.bindings.count) 条，所有目标程序共用" : "所有目标程序共用")
+                        .font(.callout).foregroundColor(.secondary)
+                } else {
+                    Text("原按键不能重复或映射到自身").font(.callout).foregroundColor(.red)
+                }
                 Spacer()
-                Button("＋ 添加绑定") {
+                Button {
                     if let key = unusedKey {
                         draft.bindings.append(KeyBinding(source: key, destination: key == 0x4b ? 0x4e : 0x4b))
                     }
-                }.disabled(unusedKey == nil)
-            }
-            List {
-                if draft.bindings.isEmpty { Text("没有绑定时保留原键位。").foregroundColor(.secondary) }
-                ForEach($draft.bindings) { $row in
-                    HStack {
-                        picker("原按键", $row.source)
-                        Text("→")
-                        picker("映射为", $row.destination)
-                        Button("移除") { draft.bindings.removeAll { $0.id == row.id } }.buttonStyle(.borderless)
-                    }
-                }
-            }.frame(height: 120).listStyle(.bordered)
-            if !draft.valid {
-                Text("原按键不能重复，也不能映射到自身。").foregroundColor(.red)
-            }
+                } label: {
+                    Label("添加绑定", systemImage: "plus")
+                }.buttonStyle(.borderless).disabled(unusedKey == nil)
+            }.frame(height: 44)
             Divider()
-            HStack {
-                Button("退出 PageKey") { NSApp.terminate(nil) }
-                Button("恢复默认") { draft = Settings() }
-                Spacer()
-                Button("取消", action: cancel).keyboardShortcut(.cancelAction)
-                Button("OK") { save(draft) }.keyboardShortcut(.defaultAction).disabled(!draft.valid)
+            if draft.bindings.isEmpty {
+                Text("没有绑定时保留原键位。")
+                    .font(.callout).foregroundColor(.secondary).frame(height: 54)
+            } else {
+                rows(count: draft.bindings.count, height: 42, limit: 3) {
+                    ForEach($draft.bindings) { $row in
+                        let conflict = row.source == row.destination || draft.bindings.contains {
+                            $0.source == row.source && $0.id != row.id
+                        }
+                        HStack(spacing: 12) {
+                            KeyPicker(title: "原按键", code: $row.source)
+                            Image(systemName: conflict ? "exclamationmark.triangle.fill" : "arrow.right")
+                                .foregroundColor(conflict ? .red : .secondary)
+                                .frame(width: 16)
+                                .accessibilityLabel(conflict ? "绑定冲突" : "映射为")
+                            KeyPicker(title: "映射为", code: $row.destination)
+                            removeButton("移除绑定 \(row.description)") {
+                                draft.bindings.removeAll { $0.id == row.id }
+                            }
+                        }.frame(height: 42)
+                    }
+                }.padding(.vertical, 6)
             }
-        }.padding(20).frame(width: 530)
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 14) {
+            Button { NSApp.terminate(nil) } label: {
+                Label("退出 PageKey", systemImage: "power")
+            }.buttonStyle(.borderless).foregroundColor(.secondary)
+            Button { draft = Settings() } label: {
+                Label("恢复默认", systemImage: "arrow.counterclockwise")
+            }.buttonStyle(.borderless).foregroundColor(.secondary)
+            Spacer()
+            Button("取消", action: cancel).keyboardShortcut(.cancelAction)
+            Button("OK") { save(draft) }.keyboardShortcut(.defaultAction).disabled(!draft.valid)
+        }.padding(.top, 2)
+    }
+
+    private func badge(_ symbol: String, _ color: Color) -> some View {
+        Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+            .foregroundColor(.white).frame(width: 24, height: 24)
+            .background(LinearGradient(colors: [color.opacity(0.8), color], startPoint: .top, endPoint: .bottom))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return VStack(spacing: 0, content: content)
+            .padding(.horizontal, 14)
+            .background(shape.fill(Color.white.opacity(colorScheme == .dark ? 0.065 : 0.95))
+                .shadow(color: .black.opacity(0.04), radius: 2, y: 1))
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.08)))
+    }
+
+    private func rows<Content: View>(count: Int, height: CGFloat, limit: Int,
+                                     @ViewBuilder content: @escaping () -> Content) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    content()
+                    Color.clear.frame(height: 0).id("end")
+                }
+            }
+            .frame(height: height * CGFloat(min(count, limit)))
+            .onChange(of: count) { newCount in
+                if newCount > count { proxy.scrollTo("end", anchor: .bottom) }
+            }
+        }
+    }
+
+    private func removeButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "minus.circle").font(.system(size: 15))
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundColor(.secondary)
+        .accessibilityLabel(title).help(title)
+    }
+}
+
+private struct KeyPicker: View {
+    let title: String
+    @Binding var code: Int
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Text(KeyBinding.keys.first { $0.code == code }?.symbol ?? "?")
+                .font(.system(size: 15, weight: .medium, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.65)
+                .frame(width: 32, height: 28)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.indigo.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.indigo.opacity(0.2)))
+                .accessibilityHidden(true)
+            Picker(title, selection: $code) {
+                ForEach(KeyBinding.keys, id: \.code) { key in
+                    // The symbol is already shown on the keycap.
+                    Text(key.name.replacingOccurrences(of: " \(key.symbol) ", with: " ")).tag(key.code)
+                }
+            }.pickerStyle(.menu).labelsHidden().controlSize(.large)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -23,7 +23,7 @@ config.showIcon = true
 config.targets = ["com.apple.Terminal", "com.apple.Safari"]
 config.save(defaults)
 let saved = Settings.load(defaults)
-assert(saved.valid && saved.showIcon && defaults.bool(forKey: "configured"))
+assert(saved.valid && saved.showIcon)
 assert(saved.targets == config.targets && saved.mapping == config.mapping)
 config.bindings = []
 config.targets = []
