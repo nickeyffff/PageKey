@@ -6,7 +6,7 @@
 //
 // 构建：make app
 
-let PageKeyVersion = "1.1.2"
+let PageKeyVersion = "1.2.0"
 
 import SwiftUI
 
