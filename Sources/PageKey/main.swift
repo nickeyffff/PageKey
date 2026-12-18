@@ -4,28 +4,12 @@
 // 在目标 App 激活 / 失活时，用系统自带的 /usr/bin/hidutil 在 HID 层
 // 应用或撤销键盘映射。切换瞬时生效，其他 App 里按键保持原样。
 //
-//   双击启动      → 静默常驻，菜单栏出现 ⌨ 图标（不弹任何窗口）
-//   切到目标 App  → 应用映射 + 右上角提示条
-//   切走          → 撤销映射，按键恢复原功能
-
-//   菜单「使用说明」或再次双击图标 → 才弹说明
-//
-// 构建：make build（或 swiftc -O Sources/PageKey/main.swift -o build/pagekey）
-// 许可：MIT
+// 构建：make app
 
 let PageKeyVersion = "1.1.2"
 
-import Cocoa
+import SwiftUI
 
-// ---------- 可配置项 ----------
-// 右 Command(0x7000000E7) → Page Up(0x70000004B)
-// 右 Option (0x7000000E6) → Page Down(0x70000004E)
-let MAP_ON = """
-{"UserKeyMapping":[\
-{"HIDKeyboardModifierMappingSrc":0x7000000E7,"HIDKeyboardModifierMappingDst":0x70000004B},\
-{"HIDKeyboardModifierMappingSrc":0x7000000E6,"HIDKeyboardModifierMappingDst":0x70000004E}\
-]}
-"""
 let MAP_OFF = "{\"UserKeyMapping\":[]}"
 
 // ---------- 提示条（HUD） ----------
@@ -103,47 +87,36 @@ final class HUD: NSPanel {
 }
 
 // ---------- App ----------
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    var targetIDs: Set<String> = ["com.microsoft.rdc.macos"]
-    var statusItem: NSStatusItem!
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    var settings = Settings.load()
+    var settingsWindow: NSWindow?
+    var statusItem: NSStatusItem?
     var hud = HUD()
     var hudFade: DispatchWorkItem?
-    // 菜单里的两个开关，持久化到 UserDefaults
-    var hudEnabled: Bool = (UserDefaults.standard.object(forKey: "hudEnabled") as? Bool) ?? true
-    var notifyOnLeave: Bool = UserDefaults.standard.bool(forKey: "notifyOnLeave")
     var targetFrontmost = false
-    var applied = false
     let queue = DispatchQueue(label: "pagekey.hidutil", qos: .userInitiated)
 
     // --- hidutil 应用/撤销 ---
     func apply(_ on: Bool) {
+        let mapping = on ? settings.mapping : MAP_OFF
         queue.async {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
-            p.arguments = ["property", "--set", on ? MAP_ON : MAP_OFF]
+            p.arguments = ["property", "--set", mapping]
             do { try p.run(); p.waitUntilExit() } catch {
                 DispatchQueue.main.async {
                     self.showHUD("hidutil 调用失败：\(error.localizedDescription)")
                 }
             }
         }
-        applied = on
     }
 
     // --- 生命周期 ---
     func applicationDidFinishLaunching(_ n: Notification) {
-        setupStatusItem()
-        setupAppObserver()
-        setupSignalHandlers()
-        // 先清掉上次异常退出可能残留的全局映射
-        apply(false)
-        // 稍后同步一次真实前台状态
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.syncWithFrontmost() }
-        refreshMenu()
-
-        // 调试用：打印菜单结构后退出（CI 冒烟测试也用它）
         if cliArgs.contains("--dump-menu") {
-            for item in statusItem.menu?.items ?? [] {
+            settings.showIcon = true
+            refreshMenu()
+            for item in statusItem?.menu?.items ?? [] {
                 if item.isSeparatorItem { print("---"); continue }
                 let mark = item.state == .on ? "[x]" : "[ ]"
                 let key = item.keyEquivalent.isEmpty ? "" : "   ⌘\(item.keyEquivalent.uppercased())"
@@ -152,15 +125,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
 
+        setupAppObserver()
+        setupSignalHandlers()
+        refreshMenu()
+        apply(false)
+        if !UserDefaults.standard.bool(forKey: "configured") && !cliArgs.contains("--quiet") && ids.isEmpty {
+            showSettings()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.syncWithFrontmost() }
     }
 
-    func syncWithFrontmost() {
-        guard let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return }
-        let hit = targetIDs.contains(id)
-        guard hit != targetFrontmost else { return }
+    func syncWithFrontmost(force: Bool = false) {
+        let app = NSWorkspace.shared.frontmostApplication
+        let id = app?.bundleIdentifier ?? ""
+        let hit = settings.targets.contains(id) && !settings.bindings.isEmpty
+        guard force || hit != targetFrontmost else { return }
+        let changed = hit != targetFrontmost
         targetFrontmost = hit
         apply(hit)
         refreshMenu()
+        guard changed else { return }
+        if hit {
+            showHUD("PageKey 已启用 · \(app?.localizedName ?? id)\n\(settings.summary)")
+        } else if settings.notifyOnLeave {
+            showHUD("PageKey 已挂起 · 按键已恢复原功能\n切回目标 App 即自动启用")
+        }
     }
 
     var signalSources: [DispatchSourceSignal] = []
@@ -176,74 +165,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func hardExit() {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
-        p.arguments = ["property", "--set", MAP_OFF]
-        try? p.run()
-        p.waitUntilExit()
+        clearMapping()
         exit(0)
     }
 
-    func applicationWillTerminate(_ n: Notification) {
-        // 退出前务必撤销，避免全局残留
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
-        p.arguments = ["property", "--set", MAP_OFF]
-        try? p.run()
-        p.waitUntilExit()
+    func applicationWillTerminate(_ n: Notification) { clearMapping() }
+
+    func clearMapping() {
+        queue.sync {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+            p.arguments = ["property", "--set", MAP_OFF]
+            do { try p.run(); p.waitUntilExit() } catch { NSLog("hidutil: %@", error.localizedDescription) }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showInfoAlert(first: false)
+        showSettings()
         return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    // --- 说明弹窗 ---
-    func showInfoAlert(first: Bool) {
+    @objc func showSettings() {
         NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = first ? "PageKey 使用说明" : "PageKey 已在后台运行"
-        a.informativeText = """
-        生效范围：\(targetIDs.sorted().joined(separator: "、"))
-        该 App 在前台时：
-            右 Command  →  Page Up
-            右 Option   →  Page Down
-        切走即自动恢复原功能，其他 App 完全不受影响。
-
-        切到目标 App 时会弹出提示条；菜单栏 ⌨ 图标可查看状态或退出。
-        """
-        a.addButton(withTitle: "知道了")
-        a.addButton(withTitle: "退出 PageKey")
-        if a.runModal() == .alertSecondButtonReturn { NSApp.terminate(nil) }
+        if let window = settingsWindow, window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let view = SettingsView(draft: settings, preview: { self.preview($0) }, save: { value in
+            self.settings = value
+            value.save()
+            self.hud.hide()
+            self.settingsWindow?.close()
+            self.syncWithFrontmost(force: true)
+        }, cancel: { self.settingsWindow?.close() })
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.styleMask = [.titled, .closable]
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.title = "PageKey 设置"
+        window.center()
+        settingsWindow = window
+        refreshMenu()
+        window.makeKeyAndOrderFront(nil)
     }
 
-    // --- 菜单栏 ---
-    func setupStatusItem() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.menu = NSMenu()
+    func windowWillClose(_ notification: Notification) {
+        settingsWindow = nil
+        refreshMenu()
     }
 
     func setupAppObserver() {
-        let nc = NSWorkspace.shared.notificationCenter
-        nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  let id = app.bundleIdentifier else { return }
-            let hit = self.targetIDs.contains(id)
-            guard hit != self.targetFrontmost else { return }
-            self.targetFrontmost = hit
-            self.apply(hit)
-            self.refreshMenu()
-            if hit {
-                self.showHUD("PageKey 已启用 · \(app.localizedName ?? id)\n右 ⌘ = Page Up     右 ⌥ = Page Down")
-            } else if self.notifyOnLeave {
-                self.showHUD("PageKey 已挂起 · 按键已恢复原功能\n切回目标 App 即自动启用")
-            }
-        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { _ in self.syncWithFrontmost() }
     }
 
     func refreshMenu() {
+        guard settings.showIcon else {
+            if let item = statusItem { NSStatusBar.system.removeStatusItem(item) }
+            statusItem = nil
+            return
+        }
+        if statusItem == nil {
+            statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            statusItem?.menu = NSMenu()
+            statusItem?.menu?.autoenablesItems = false
+        }
+        guard let statusItem = statusItem else { return }
         if let btn = statusItem.button {
             let name = targetFrontmost ? "keyboard.fill" : "keyboard"
             let img = NSImage(systemSymbolName: name, accessibilityDescription: "PageKey")
@@ -252,55 +242,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             btn.toolTip = targetFrontmost ? "PageKey：已启用" : "PageKey：待命"
         }
         statusItem.menu?.removeAllItems()
-        let state = NSMenuItem(title: targetFrontmost ? "状态：已启用" : "状态：待命（当前 App 不在范围）",
+        let state = NSMenuItem(title: targetFrontmost ? "状态：已启用" : "状态：待命",
                                action: nil, keyEquivalent: "")
         state.isEnabled = false
         statusItem.menu?.addItem(state)
-        let scope = NSMenuItem(title: "生效范围：\(targetIDs.sorted().joined(separator: ", "))",
+        let scopeLabel = settings.targets.count == 1 ? settings.targets[0] : "\(settings.targets.count) 个程序"
+        let scope = NSMenuItem(title: "生效范围：\(scopeLabel)",
                                action: nil, keyEquivalent: "")
         scope.isEnabled = false
         statusItem.menu?.addItem(scope)
         statusItem.menu?.addItem(.separator())
         let hudToggle = NSMenuItem(title: "显示切换提示条",
                                    action: #selector(toggleHUD), keyEquivalent: "")
-        hudToggle.state = hudEnabled ? .on : .off
+        hudToggle.isEnabled = settingsWindow == nil
+        hudToggle.state = settings.hudEnabled ? .on : .off
         statusItem.menu?.addItem(hudToggle)
 
         let toggle = NSMenuItem(title: "切走时也提示",
                                 action: #selector(toggleLeaveNotice), keyEquivalent: "")
-        toggle.state = (hudEnabled && notifyOnLeave) ? .on : .off
-        toggle.isEnabled = hudEnabled          // 总开关关掉时，子选项置灰
+        toggle.state = (settings.hudEnabled && settings.notifyOnLeave) ? .on : .off
+        toggle.isEnabled = settingsWindow == nil && settings.hudEnabled          // 总开关关掉时，子选项置灰
         statusItem.menu?.addItem(toggle)
 
         statusItem.menu?.addItem(NSMenuItem(title: "预览提示条", action: #selector(testHUD), keyEquivalent: ""))
-        statusItem.menu?.addItem(NSMenuItem(title: "使用说明", action: #selector(showHelp), keyEquivalent: ""))
+        statusItem.menu?.addItem(NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ","))
         statusItem.menu?.addItem(.separator())
         statusItem.menu?.addItem(NSMenuItem(title: "退出 PageKey", action: #selector(quit), keyEquivalent: ""))
         for item in statusItem.menu?.items ?? [] { item.target = self }
     }
 
     @objc func toggleHUD() {
-        hudEnabled.toggle()
-        UserDefaults.standard.set(hudEnabled, forKey: "hudEnabled")
-        if !hudEnabled { hud.hide() }
+        settings.hudEnabled.toggle()
+        UserDefaults.standard.set(settings.hudEnabled, forKey: "hudEnabled")
+        if !settings.hudEnabled { hud.hide() }
         refreshMenu()
     }
 
     @objc func toggleLeaveNotice() {
-        notifyOnLeave.toggle()
-        UserDefaults.standard.set(notifyOnLeave, forKey: "notifyOnLeave")
+        settings.notifyOnLeave.toggle()
+        UserDefaults.standard.set(settings.notifyOnLeave, forKey: "notifyOnLeave")
         refreshMenu()
     }
 
-    @objc func testHUD() {
-        let note = hudEnabled ? "" : "\n（总开关当前为关闭状态）"
-        showHUD("PageKey 提示条测试\n右 ⌘ = Page Up     右 ⌥ = Page Down" + note, force: true)
+    @objc func testHUD() { preview(settings) }
+
+    func preview(_ value: Settings) {
+        showHUD("PageKey 提示条预览\n" + value.summary, force: true)
     }
-    @objc func showHelp() { showInfoAlert(first: false) }
     @objc func quit() { NSApp.terminate(nil) }
 
     func showHUD(_ text: String, force: Bool = false) {
-        guard hudEnabled || force else { return }
+        guard settings.hudEnabled || force else { return }
         hudFade?.cancel()
         hud.show(text: text)
         let work = DispatchWorkItem { self.hud.hide() }
@@ -310,17 +302,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 // ---------- 入口 ----------
-var cliArgs = Array(CommandLine.arguments.dropFirst())
+let cliArgs = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
 
 let usage = """
-PageKey \(PageKeyVersion) — 只在指定 App 前台时把右侧修饰键变成翻页键
+PageKey \(PageKeyVersion) — 只在指定 App 前台时启用按键绑定
 
 用法:
   PageKey [bundle-id ...] [选项]
 
 选项:
-  --quiet     兼容保留（启动已默认静默，无需此参数）
-  --no-hud    不显示切换提示条（等价于菜单里关掉「显示切换提示条」）
+  --quiet     跳过首次设置窗口
   --no-hud    不显示切换提示条（等价于菜单里关掉「显示切换提示条」）
   --reset     清除全局键位映射，恢复正常
   --list      打印当前前台 App 的 bundle id（用来查目标 id）
@@ -342,6 +333,7 @@ if cliArgs.contains("--list") {
     exit(0)
 }
 
+let ids = cliArgs.filter { !$0.hasPrefix("-") }
 let app = NSApplication.shared
 
 // 单实例保护
@@ -349,13 +341,7 @@ if let bid = Bundle.main.bundleIdentifier {
     let others = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
         .filter { $0.processIdentifier != getpid() }
     if !others.isEmpty {
-        app.setActivationPolicy(.regular)
-        app.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = "PageKey 已经在运行"
-        a.informativeText = "它正静默待命，请在菜单栏找到 ⌨ 图标查看状态或退出。"
-        a.addButton(withTitle: "好")
-        a.runModal()
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: .init())
         exit(0)
     }
 }
@@ -370,10 +356,8 @@ if cliArgs.contains("--reset") {
 }
 
 let delegate = AppDelegate()
-let ids = cliArgs.filter { !$0.hasPrefix("--") }
-if !ids.isEmpty { delegate.targetIDs = Set(ids) }
-if cliArgs.contains("--no-hud") { delegate.hudEnabled = false }
-if cliArgs.contains("--no-hud") { delegate.hudEnabled = false }
+if !ids.isEmpty { delegate.settings.targets = Set(ids).sorted() }
+if cliArgs.contains("--no-hud") { delegate.settings.hudEnabled = false }
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()

@@ -30,7 +30,7 @@
 | 目标 App 在前台（默认：Windows App） | `Page Up` | `Page Down` |
 | 其他任何 App / 桌面 | 原样，正常的修饰键 | 原样 |
 
-左 Command / 左 Option 全程不受影响。
+以上为默认绑定，可在设置中修改。
 
 ## 为什么不用现成方案
 
@@ -111,28 +111,28 @@ make install
 
 ### 界面
 
-- **启动**：静默常驻，只在菜单栏出现 ⌨ 图标（不弹任何窗口）
-- **切到目标 App**：右上角浮出提示条「PageKey 已启用 · Windows App」，2.6 秒淡出
-- **菜单栏 ⌨**：查看状态（已启用 / 待命）→ 勾选「显示切换提示条」（总开关，关掉后切到目标 App 不再弹提示）→ 勾选「切走时也提示」→「预览提示条」→「使用说明」→ 退出
-  两个开关都会记住，重启后保持上次的选择
-- **再次双击图标**：弹出使用说明（查看当前生效范围与键位），不会起第二个实例
+- **首次启动**会打开设置。点击 **OK** 保存并在后台运行，后续启动自动使用上次配置。取消或关闭窗口会放弃本次修改。
+- **菜单栏图标**默认隐藏。PageKey 运行时，再次双击 PageKey.app 就能修改设置或退出。开启图标后也可以从菜单栏选择「设置…」。
+- **目标程序**支持一次选取多个 .app，默认是 Windows App。只有列表中的程序位于前台时才启用绑定。
+- **按键绑定**由所有目标程序共用。每行从左到右选择一个原按键和一个目标键，支持修饰键、方向键、翻页键和 F1–F12 等单键。清空任一列表可暂停改键。
+- **提示条**可以预览，也可以分别控制是否显示、切走时是否提示。恢复默认后需点 OK 保存。
 
 ### 命令行
 
 ```bash
-build/pagekey com.microsoft.rdc.macos        # 指定目标 App
-build/pagekey com.apple.Terminal com.foo.bar  # 多个 App 共用同一套映射
-build/pagekey com.microsoft.rdc.macos --quiet # 兼容保留，行为同默认
-build/pagekey com.microsoft.rdc.macos --no-hud # 不弹切换提示条
-build/pagekey --list                          # 查当前前台 App 的 bundle id
-build/pagekey --reset                         # 清空全局映射，恢复正常
-build/pagekey --version
+.build/pagekey com.microsoft.rdc.macos        # 指定目标 App
+.build/pagekey com.apple.Terminal com.foo.bar  # 多个 App 共用同一套映射
+.build/pagekey com.microsoft.rdc.macos --quiet # 跳过首次设置
+.build/pagekey com.microsoft.rdc.macos --no-hud # 不弹切换提示条
+.build/pagekey --list                          # 查当前前台 App 的 bundle id
+.build/pagekey --reset                         # 清空全局映射，恢复正常
+.build/pagekey --version
 ```
 
 | 参数 | 说明 |
 | --- | --- |
-| `bundle-id ...` | 目标 App，可多个；省略时默认 `com.microsoft.rdc.macos`（Windows App） |
-| `--quiet` | 兼容保留（启动已默认静默，可省略） |
+| `bundle-id ...` | 目标 App，可多个；省略时使用保存的列表，初始值为 `com.microsoft.rdc.macos`（Windows App） |
+| `--quiet` | 跳过首次设置窗口 |
 | `--no-hud` | 不显示切换提示条（等价于关掉菜单里的「显示切换提示条」） |
 | `--reset` | 清除全局键位映射 |
 | `--list` | 打印当前前台 App 及其 bundle id |
@@ -156,11 +156,7 @@ cd /Applications   # 或切到你想要的 App
 
 系统设置 → 通用 → 登录项与扩展 → 添加 `PageKey.app`。
 
-若希望开机时不弹说明框，把登录项改为执行：
-
-```bash
-/Users/<你>/Applications/PageKey.app/Contents/MacOS/pagekey --quiet
-```
+首次保存设置后，登录时自动在后台运行。
 
 ## 已知局限
 
@@ -180,8 +176,8 @@ make uninstall    # 删除 App 并清空映射
 ## 开发
 
 ```bash
-make build    # 只编译 build/pagekey
-make app      # 打包 build/PageKey.app（ad-hoc 签名）
+make build    # 只编译 .build/pagekey
+make app      # 打包 .build/PageKey.app（ad-hoc 签名）
 make install  # 装到 ~/Applications
 make reset    # 清空映射
 make clean
@@ -189,7 +185,8 @@ make clean
 
 ```
 PageKey/
-├── Sources/PageKey/main.swift    # 全部逻辑（约 330 行，单文件）
+├── Sources/PageKey/main.swift    # 生命周期、菜单、提示条与改键
+├── Sources/PageKey/Settings.swift # 设置窗口、配置存储与按键映射
 ├── Resources/
 │   ├── Info.plist                # app bundle 元信息
 │   └── AppIcon.icns              # 图标（由 Scripts/make_icon.swift 生成）

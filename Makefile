@@ -5,7 +5,8 @@ APP_BUNDLE  := $(BUILD_DIR)/$(APP_NAME).app
 BIN         := $(BUILD_DIR)/pagekey
 INSTALL_DIR := $(HOME)/Applications
 SWIFTC      := swiftc
-FLAGS       := -O
+TARGET      := -target $(shell uname -m)-apple-macosx12.0
+FLAGS       := -O $(TARGET)
 IDENT       := local.pagekey.windowsapp
 
 .PHONY: all build app install uninstall reset run version clean
@@ -15,9 +16,9 @@ all: app
 ## 编译可执行文件
 build: $(BIN)
 
-$(BIN): Sources/PageKey/main.swift
+$(BIN): Makefile $(wildcard Sources/PageKey/*.swift)
 	@mkdir -p $(BUILD_DIR)
-	$(SWIFTC) $(FLAGS) Sources/PageKey/main.swift -o $(BIN)
+	$(SWIFTC) $(FLAGS) $(wildcard Sources/PageKey/*.swift) -o $(BIN)
 	@echo "✓ $(BIN)"
 
 ## 打包成 .app（ad-hoc 签名）
@@ -60,3 +61,9 @@ version:
 clean:
 	@rm -rf $(BUILD_DIR)
 	@echo "✓ 已清理"
+
+.PHONY: test
+test:
+	@mkdir -p $(BUILD_DIR)
+	$(SWIFTC) $(TARGET) Sources/PageKey/Settings.swift Tests/main.swift -o $(BUILD_DIR)/settings-tests
+	$(BUILD_DIR)/settings-tests
